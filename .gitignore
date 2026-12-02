@@ -7,6 +7,7 @@ __pycache__/
 /COCO2017/
 /weights/
 /runs/
+/build/
 *.pt
 *.onnx
 *.engine

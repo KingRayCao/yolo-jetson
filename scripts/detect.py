@@ -24,14 +24,19 @@ HOST_TO_DEVICE = 1
 DEVICE_TO_HOST = 2
 
 
-def prepare(image, shape, dtype):
-    height, width = image.shape[:2]
+def letterbox_geometry(image_shape, shape):
+    height, width = image_shape[:2]
     target_h, target_w = shape
     gain = min(target_h / height, target_w / width)
     resized = int(round(width * gain)), int(round(height * gain))
-    if resized != (width, height):
+    pad = (target_w - resized[0]) / 2, (target_h - resized[1]) / 2
+    return resized, gain, pad
+
+
+def prepare(image, shape, dtype):
+    resized, gain, (x, y) = letterbox_geometry(image.shape, shape)
+    if resized != (image.shape[1], image.shape[0]):
         image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
-    x, y = (target_w - resized[0]) / 2, (target_h - resized[1]) / 2
     padded = cv2.copyMakeBorder(
         image, round(y - 0.1), round(y + 0.1), round(x - 0.1), round(x + 0.1),
         cv2.BORDER_CONSTANT, value=(114, 114, 114),
@@ -66,15 +71,19 @@ def detections(predictions, image_id, image_shape, gain, pad, confidence, iou, c
         overlap = intersection / np.maximum(union, 1e-7)
         pending = others[(classes[others] != classes[best]) | (overlap <= iou)]
 
-    original = (boxes[kept] - np.array(pad * 2, dtype=boxes.dtype)) / gain
+    return coco_detections(boxes[kept], scores[kept], classes[kept], image_id, image_shape, gain, pad, category_ids)
+
+
+def coco_detections(boxes, scores, classes, image_id, image_shape, gain, pad, category_ids):
+    original = (boxes - np.array(pad * 2, dtype=boxes.dtype)) / gain
     height, width = image_shape[:2]
     original[:, 0::2] = original[:, 0::2].clip(0, width)
     original[:, 1::2] = original[:, 1::2].clip(0, height)
     original[:, 2:] -= original[:, :2]
     return [
-        {"image_id": image_id, "category_id": category_ids[classes[index]],
-         "bbox": box.tolist(), "score": float(scores[index])}
-        for index, box in zip(kept, original)
+        {"image_id": image_id, "category_id": category_ids[int(category)],
+         "bbox": box.tolist(), "score": float(score)}
+        for box, score, category in zip(original, scores, classes)
     ]
 
 
@@ -83,7 +92,8 @@ def cuda_check(code):
         raise RuntimeError("CUDA runtime error {}".format(code))
 
 
-def run(engine_path, images, confidence, iou, category_ids):
+def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
+        preprocess="cpu", postprocess="cpu", timings=None):
     import tensorrt as trt
 
     cuda = ct.CDLL(os.environ.get("CUDART_LIBRARY") or find_library("cudart") or "libcudart.so")
@@ -112,8 +122,9 @@ def run(engine_path, images, confidence, iou, category_ids):
     if input_shape[:2] != (1, 3) or any(dimension <= 0 for dimension in input_shape):
         raise ValueError("Expected a static 1x3xHxW input")
     input_dtype = trt.nptype(dtype_of(input_tensor))
-    output = np.empty(tuple(shape_of(output_tensor)), dtype=trt.nptype(dtype_of(output_tensor)))
-    classes = output.shape[-1] - 5
+    output_shape = tuple(shape_of(output_tensor))
+    output_dtype = trt.nptype(dtype_of(output_tensor))
+    classes = output_shape[-1] - 5
     if category_ids is None:
         category_ids = COCO_IDS if classes == len(COCO_IDS) else range(1, classes + 1)
     if len(category_ids) != classes:
@@ -122,38 +133,74 @@ def run(engine_path, images, confidence, iou, category_ids):
     results = []
     elapsed = 0.0
     with ExitStack() as buffers:
-        addresses = {}
-        input_bytes = int(np.prod(input_shape)) * np.dtype(input_dtype).itemsize
-        for tensor, size in ((input_tensor, input_bytes), (output_tensor, output.nbytes)):
+        def allocate(size):
             address = ct.c_void_p()
             cuda_check(cuda.cudaMalloc(ct.byref(address), size))
             buffers.callback(cuda.cudaFree, address)
-            addresses[tensor] = address.value
+            return address.value
+
+        device_input = allocate(int(np.prod(input_shape)) * np.dtype(input_dtype).itemsize)
+        device_output = allocate(int(np.prod(output_shape)) * np.dtype(output_dtype).itemsize)
+        addresses = {input_tensor: device_input, output_tensor: device_output}
         if binding_api:
             bindings = [addresses[tensor] for tensor in tensors]
         else:
             for tensor, address in addresses.items():
                 context.set_tensor_address(tensor, address)
 
-        def infer(batch):
-            cuda_check(cuda.cudaMemcpy(addresses[input_tensor], batch.ctypes.data, batch.nbytes, HOST_TO_DEVICE))
+        gpu_preprocess = gpu_postprocess = None
+        if preprocess == "gpu" or postprocess == "gpu":
+            from cuda_ops import CudaPostprocess, CudaPreprocess
+
+            library = ct.CDLL(str(Path(cuda_library).resolve()))
+            if preprocess == "gpu":
+                gpu_preprocess = CudaPreprocess(library, cuda, input_shape, input_dtype)
+                buffers.callback(gpu_preprocess.close)
+            if postprocess == "gpu":
+                gpu_postprocess = CudaPostprocess(library, cuda, allocate, output_shape, output_dtype)
+        if gpu_postprocess is None:
+            output = np.empty(output_shape, dtype=output_dtype)
+
+        def infer(image, image_id, record):
+            start = time.perf_counter()
+            if gpu_preprocess is None:
+                batch, gain, pad = prepare(image, input_shape[-2:], input_dtype)
+                cuda_check(cuda.cudaMemcpy(device_input, batch.ctypes.data, batch.nbytes, HOST_TO_DEVICE))
+            else:
+                resize, gain, pad = letterbox_geometry(image.shape, input_shape[-2:])
+                gpu_preprocess(image, resize, pad, device_input)
+                cuda_check(cuda.cudaDeviceSynchronize())
+            prepared = time.perf_counter()
             executed = context.execute_v2(bindings) if binding_api else context.execute_async_v3(0)
             if not executed:
                 raise RuntimeError("TensorRT inference failed")
-            cuda_check(cuda.cudaMemcpy(output.ctypes.data, addresses[output_tensor], output.nbytes, DEVICE_TO_HOST))
+            if not binding_api:
+                cuda_check(cuda.cudaDeviceSynchronize())
+            computed = time.perf_counter()
+            if gpu_postprocess is None:
+                cuda_check(cuda.cudaMemcpy(output.ctypes.data, device_output, output.nbytes, DEVICE_TO_HOST))
+                found = detections(output, image_id, image.shape, gain, pad, confidence, iou, category_ids)
+            else:
+                rows = gpu_postprocess(device_output, confidence, iou)
+                found = coco_detections(rows[:, :4], rows[:, 4], rows[:, 5], image_id, image.shape, gain, pad, category_ids)
+            if record:
+                results.extend(found)
+            finished = time.perf_counter()
+            if record and timings is not None:
+                timings.append({
+                    "image_id": image_id, "input_ms": 1000 * (prepared - start),
+                    "inference_ms": 1000 * (computed - prepared), "output_ms": 1000 * (finished - computed),
+                    "end_to_end_ms": 1000 * (finished - start),
+                })
+            return finished - start
 
         for number, (path, image_id) in enumerate(images):
             image = cv2.imread(str(path))
             if image is None:
                 raise ValueError("Could not read {}".format(path))
             if number == 0:
-                warmup, _, _ = prepare(image, input_shape[-2:], input_dtype)
-                infer(warmup)
-            start = time.perf_counter()
-            batch, gain, pad = prepare(image, input_shape[-2:], input_dtype)
-            infer(batch)
-            results.extend(detections(output, image_id, image.shape, gain, pad, confidence, iou, category_ids))
-            elapsed += time.perf_counter() - start
+                infer(image, image_id, record=False)
+            elapsed += infer(image, image_id, record=True)
     return results, elapsed
 
 
@@ -166,7 +213,13 @@ def main():
     parser.add_argument("--iou", type=float, default=0.45)
     parser.add_argument("--annotations", type=Path, help="Use image IDs from COCO annotations")
     parser.add_argument("--category-ids", type=int, nargs="+", help="Category IDs in model class order")
+    parser.add_argument("--cuda-library", type=Path, help="Shared library built by scripts/build_cuda_ops.sh")
+    parser.add_argument("--preprocess", choices=("cpu", "gpu"), default="cpu")
+    parser.add_argument("--postprocess", choices=("cpu", "gpu"), default="cpu")
+    parser.add_argument("--timings", type=Path, help="Write per-image input, TensorRT and output timing as JSON")
     args = parser.parse_args()
+    if not args.cuda_library and (args.preprocess == "gpu" or args.postprocess == "gpu"):
+        parser.error("GPU preprocessing or postprocessing requires --cuda-library")
 
     images = [args.images]
     if args.images.is_dir():
@@ -181,10 +234,17 @@ def main():
         image_ids = [int(path.stem) for path in images]
     else:
         image_ids = range(1, len(images) + 1)
-    results, elapsed = run(args.engine, list(zip(images, image_ids)), args.conf, args.iou, args.category_ids)
+    timings = [] if args.timings else None
+    results, elapsed = run(
+        args.engine, list(zip(images, image_ids)), args.conf, args.iou, args.category_ids,
+        args.cuda_library, args.preprocess, args.postprocess, timings,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="utf-8") as file:
         json.dump(results, file)
+    if args.timings:
+        args.timings.parent.mkdir(parents=True, exist_ok=True)
+        args.timings.write_text(json.dumps(timings, indent=2) + "\n", encoding="utf-8")
     print("{} images, {} detections".format(len(images), len(results)))
     print("End-to-end: {:.2f} ms/image, {:.2f} FPS".format(1000 * elapsed / len(images), len(images) / elapsed))
     print("COCO JSON: {}".format(args.output))
