@@ -2,6 +2,23 @@
 
 在装有 CUDA、TensorRT Python 绑定、OpenCV 和 NumPy 的 Linux 设备上直接运行。输入模型为 batch 1 的静态 YOLOv5 或 YOLOv7-tiny 检测 ONNX，引擎输出是 NMS 前的检测张量。输入分辨率取自引擎。
 
+## 上传照片进行检测
+
+在有引擎的设备上启动网页服务。浏览器打开 `http://127.0.0.1:8765/`，上传或拖入 JPG、PNG 即可查看检测框、类别和置信度。调整阈值会重新检测当前照片。页面耗时覆盖前处理、模型执行和筛框。
+
+```bash
+python3 scripts/photo_demo.py model.engine --sample example.jpg
+```
+
+`--sample` 可省略。TensorRT 模式可以用 `--cuda-library build/libyolo_cuda.so` 启用 CUDA 前后处理。在另一台电脑上访问时，可用 `ssh -N -L 8765:127.0.0.1:8765 user@device` 转发端口，然后在这台电脑打开同一地址。
+
+也可以在装有 ONNX Runtime、NumPy 和 OpenCV 的电脑上，用项目导出的静态 FP32 ONNX 运行同一网页。两种模式均按 COCO 80 类解码。
+
+```bash
+python -m pip install onnxruntime numpy opencv-python-headless
+python scripts/photo_demo.py model.onnx --name YOLOv5s
+```
+
 ## 构建 FP32 引擎
 
 ```bash

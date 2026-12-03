@@ -5,7 +5,7 @@ import ctypes as ct
 import json
 import os
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from ctypes.util import find_library
 from pathlib import Path
 
@@ -92,8 +92,8 @@ def cuda_check(code):
         raise RuntimeError("CUDA runtime error {}".format(code))
 
 
-def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
-        preprocess="cpu", postprocess="cpu", timings=None):
+@contextmanager
+def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="cpu", postprocess="cpu"):
     import tensorrt as trt
 
     cuda = ct.CDLL(os.environ.get("CUDART_LIBRARY") or find_library("cudart") or "libcudart.so")
@@ -130,8 +130,6 @@ def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
     if len(category_ids) != classes:
         raise ValueError("Provide one category ID per model class")
 
-    results = []
-    elapsed = 0.0
     with ExitStack() as buffers:
         def allocate(size):
             address = ct.c_void_p()
@@ -161,7 +159,7 @@ def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
         if gpu_postprocess is None:
             output = np.empty(output_shape, dtype=output_dtype)
 
-        def infer(image, image_id, record):
+        def infer(image, image_id, confidence, iou):
             start = time.perf_counter()
             if gpu_preprocess is None:
                 batch, gain, pad = prepare(image, input_shape[-2:], input_dtype)
@@ -183,24 +181,32 @@ def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
             else:
                 rows = gpu_postprocess(device_output, confidence, iou)
                 found = coco_detections(rows[:, :4], rows[:, 4], rows[:, 5], image_id, image.shape, gain, pad, category_ids)
-            if record:
-                results.extend(found)
             finished = time.perf_counter()
-            if record and timings is not None:
-                timings.append({
-                    "image_id": image_id, "input_ms": 1000 * (prepared - start),
-                    "inference_ms": 1000 * (computed - prepared), "output_ms": 1000 * (finished - computed),
-                    "end_to_end_ms": 1000 * (finished - start),
-                })
-            return finished - start
+            return found, {
+                "image_id": image_id, "input_ms": 1000 * (prepared - start),
+                "inference_ms": 1000 * (computed - prepared), "output_ms": 1000 * (finished - computed),
+                "end_to_end_ms": 1000 * (finished - start),
+            }
 
+        yield infer, input_shape
+
+
+def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
+        preprocess="cpu", postprocess="cpu", timings=None):
+    results = []
+    elapsed = 0.0
+    with open_engine(engine_path, category_ids, cuda_library, preprocess, postprocess) as (infer, _):
         for number, (path, image_id) in enumerate(images):
             image = cv2.imread(str(path))
             if image is None:
                 raise ValueError("Could not read {}".format(path))
             if number == 0:
-                infer(image, image_id, record=False)
-            elapsed += infer(image, image_id, record=True)
+                infer(image, image_id, confidence, iou)
+            found, timing = infer(image, image_id, confidence, iou)
+            results.extend(found)
+            elapsed += timing["end_to_end_ms"] / 1000
+            if timings is not None:
+                timings.append(timing)
     return results, elapsed
 
 
