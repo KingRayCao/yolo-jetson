@@ -1,3 +1,13 @@
+/**
+ * @file detect.cpp
+ * @brief 原生 C++ TensorRT + CUDA 端到端目标检测入口。
+ *
+ * 功能：
+ * 1. 加载静态序列化 TensorRT 引擎（支持 YOLOv5s / YOLOv7-tiny 等 80 类 COCO 解码输出）；
+ * 2. 使用 cudaMemGetInfo 精确统计引擎与缓冲区创建的净显存占用；
+ * 3. 调用 cuda/yolo_ops.cu 完成全流程 GPU 预处理、TensorRT 推理与 GPU 并行 NMS；
+ * 4. 统计不含磁盘读图与 JPEG 解码的端到端延迟与 FPS，并导出 COCO JSON 检测结果。
+ */
 #include "yolo_ops.h"
 
 #include <NvInfer.h>
@@ -19,6 +29,7 @@
 #include <vector>
 
 namespace {
+// 模型 0..79 类索引到官方 COCO 非连续 category_id（1..90）的映射表
 constexpr std::array<int, 80> category_ids = {{
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19,
     20, 21, 22, 23, 24, 25, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39,
@@ -26,13 +37,16 @@ constexpr std::array<int, 80> category_ids = {{
     58, 59, 60, 61, 62, 63, 64, 65, 67, 70, 72, 73, 74, 75, 76, 77, 78,
     79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90,
 }};
+// 单张图片最大保留检测框数量
 constexpr int max_detections = 300;
 
+// CUDA 运行时调用错误检查辅助函数
 void check(cudaError_t status) {
     if (status != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(status));
 }
 
+// 精简 TensorRT 日志器，仅输出错误及以上级别信息
 struct TrtLogger final : nvinfer1::ILogger {
     void log(Severity severity, const char* message) noexcept override {
         if (severity <= Severity::kERROR)
@@ -40,6 +54,7 @@ struct TrtLogger final : nvinfer1::ILogger {
     }
 };
 
+// TensorRT 8.x 对象 RAII 释放删除器
 struct TrtDestroy {
     template <typename T>
     void operator()(T* object) const {
@@ -50,6 +65,7 @@ struct TrtDestroy {
 
 template <typename T> using TrtPtr = std::unique_ptr<T, TrtDestroy>;
 
+// 可按需扩容的 RAII 设备端显存缓冲区，避免逐图重复 cudaMalloc/cudaFree
 class Buffer {
 public:
     Buffer() = default;
@@ -74,14 +90,17 @@ private:
     std::size_t capacity_ = 0;
 };
 
+// 映射到原图坐标系的单条 COCO 检测记录
 struct Detection {
     int image, category;
     float left, top, width, height, score;
 };
 
+// 封装 TensorRT 引擎加载、全 GPU 推理与结果还原的核心检测器
 class Detector {
 public:
     explicit Detector(const char* filename) {
+        // 读取反序列化静态 TensorRT 引擎文件
         std::ifstream file(filename, std::ios::binary);
         if (!file)
             throw std::runtime_error("Cannot open TensorRT engine");
@@ -91,6 +110,7 @@ public:
         if (!engine_ || engine_->getNbBindings() != 2)
             throw std::runtime_error("Expected an engine with one input and one output");
 
+        // 校验输入为 FP32 [1, 3, H, W]、输出为 FP32 [1, N, 85] 的静态绑定形状
         input_ = engine_->bindingIsInput(0) ? 0 : 1;
         output_ = 1 - input_;
         const auto in = engine_->getBindingDimensions(input_);
@@ -109,6 +129,7 @@ public:
         if (!context_)
             throw std::runtime_error("Could not create the TensorRT execution context");
 
+        // 预先一次性分配全部设备端推理与前后处理工作缓冲区
         tensor_.reserve(sizeof(float) * 3 * height_ * width_);
         raw_.reserve(sizeof(float) * rows_ * columns_);
         workspace_.reserve(yolo_candidate_bytes(rows_));
@@ -116,14 +137,18 @@ public:
         compact_.reserve(sizeof(float) * host_.size());
     }
 
+    // 对单张已解码 BGR 图像执行全 GPU 推理，并将检测框逆映射回原图坐标
     void detect(const cv::Mat& image, int image_id, float confidence, float iou,
                 std::vector<Detection>& results) {
+        // 1. 计算与 YOLOv5 / OpenCV 对齐的 Letterbox 等比缩放及左右/上下灰边偏移
         const double gain = std::min(static_cast<double>(width_) / image.cols,
                                      static_cast<double>(height_) / image.rows);
         const int resized_width = static_cast<int>(std::nearbyint(image.cols * gain));
         const int resized_height = static_cast<int>(std::nearbyint(image.rows * gain));
         const float pad_x = (width_ - resized_width) / 2.0f;
         const float pad_y = (height_ - resized_height) / 2.0f;
+
+        // 2. 上传原始 BGR 图像并在 GPU 上融合完成缩放、补边、转 RGB 与归一化
         const std::size_t bytes = image.total() * image.elemSize();
         source_.reserve(bytes);
         check(cudaMemcpy(source_.as<void>(), image.data, bytes, cudaMemcpyHostToDevice));
@@ -132,16 +157,22 @@ public:
             static_cast<int>(std::nearbyint(pad_x - 0.1)),
             static_cast<int>(std::nearbyint(pad_y - 0.1)), width_, height_, tensor_.as<float>()));
         check(cudaDeviceSynchronize());
+
+        // 3. 执行 TensorRT 静态引擎前向推理
         void* bindings[2];
         bindings[input_] = tensor_.as<void>();
         bindings[output_] = raw_.as<void>();
         if (!context_->executeV2(bindings))
             throw std::runtime_error("TensorRT execution failed");
+
+        // 4. 在设备端直接执行筛框与同类 NMS，仅拷回最多 300 个保留结果
         check(yolo_gpu_postprocess(raw_.as<float>(), rows_, columns_, confidence, iou,
                                    workspace_.as<void>(), counters_.as<int>(), compact_.as<float>(), max_detections));
         check(cudaMemcpy(host_.data(), compact_.as<float>(), sizeof(float) * host_.size(), cudaMemcpyDeviceToHost));
         int count = 0;
         check(cudaMemcpy(&count, counters_.as<int>() + 1, sizeof(count), cudaMemcpyDeviceToHost));
+
+        // 5. 将 Letterbox 坐标系下的角点框逆映射为原图 COCO [x, y, width, height]
         for (int index = 0; index < count; ++index) {
             const float* box = host_.data() + 6 * index;
             auto scale = [gain](float position, float padding, int maximum) {
@@ -164,6 +195,7 @@ private:
     int input_, output_, width_, height_, rows_, columns_;
 };
 
+// 将全部检测结果写出为标准 COCOeval JSON 数组
 void save_results(const char* path, const std::vector<Detection>& detections) {
     std::ofstream out(path);
     if (!out)
@@ -192,6 +224,8 @@ int main(int argc, char** argv) {
         cv::glob(argv[2], files);
         if (files.empty())
             throw std::runtime_error("No images matched the input path");
+
+        // 记录引擎及缓冲区初始化前后的可用显存，用于精确汇报 Memory Use
         std::size_t free_before = 0, free_after = 0, total = 0;
         check(cudaMemGetInfo(&free_before, &total));
         Detector model(argv[1]);
@@ -203,11 +237,13 @@ int main(int argc, char** argv) {
         double seconds = 0;
         for (std::size_t index = 0; index < files.size(); ++index) {
             const auto& path = files[index];
+            // 磁盘读取与 JPEG 解码在计时区间之外
             const cv::Mat image = cv::imread(path);
             if (image.empty())
                 throw std::runtime_error("Cannot decode " + std::string(path));
             const std::size_t slash = path.find_last_of("/\\");
             const int image_id = std::stoi(std::string(path.substr(slash + 1)));
+            // 首张图片先做一次不计时的 CUDA / TensorRT 预热
             if (index == 0) {
                 model.detect(image, image_id, confidence, iou, results);
                 results.clear();

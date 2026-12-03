@@ -1,4 +1,10 @@
-"""Serve a photo-upload demo for a static COCO YOLO model."""
+"""提供静态 COCO YOLO 模型的照片上传实时检测 HTTP 服务。
+
+自动按模型后缀切换两种运行后端：
+1. `.engine`：在 Jetson Nano 上调用 TensorRT 引擎（配合 --cuda-library 启用全 GPU 前后处理）；
+2. `.onnx`：在无开发板的普通电脑上通过 ONNX Runtime CPU 运行，便于离线交接演示。
+配套前端 scripts/photo_demo.html 支持单图/批量照片队列上传、动态阈值调节与并排结果展示。
+"""
 
 import argparse
 import json
@@ -17,6 +23,7 @@ import numpy as np
 from detect import COCO_IDS, detections, open_engine, prepare
 
 
+# COCO 80 个官方 category_id 对应的中文类别名称，供网页叠加显示
 LABELS = dict(zip(COCO_IDS, (
     "人 自行车 汽车 摩托车 飞机 公交车 火车 卡车 船 红绿灯 消防栓 停车标志 停车计时器 长椅 "
     "鸟 猫 狗 马 羊 牛 大象 熊 斑马 长颈鹿 背包 雨伞 手提包 领带 行李箱 飞盘 滑雪板 单板滑雪板 "
@@ -25,11 +32,13 @@ LABELS = dict(zip(COCO_IDS, (
     "电视 笔记本电脑 鼠标 遥控器 键盘 手机 微波炉 烤箱 烤面包机 水槽 冰箱 书 时钟 花瓶 剪刀 "
     "泰迪熊 吹风机 牙刷"
 ).split()))
+# 单次上传照片体积上限（24 MB），防止异常请求占满嵌入式内存
 MAX_BYTES = 24 * 1024 * 1024
 
 
 @contextmanager
 def open_model(path, cuda_library):
+    """按文件类型打开 TensorRT 引擎或 ONNX Runtime 会话，返回统一的单图预测函数与输入形状。"""
     if path.suffix.lower() == ".engine":
         mode = "gpu" if cuda_library else "cpu"
         with open_engine(path, COCO_IDS, cuda_library, mode, mode) as (infer, shape):
@@ -51,6 +60,7 @@ def open_model(path, cuda_library):
         raise ValueError("Expected raw YOLO predictions for the 80 COCO classes")
 
     def predict(image, confidence):
+        """ONNX Runtime CPU 推理路径，复用与板端一致的 Letterbox 预处理与同类 NMS。"""
         start = time.perf_counter()
         batch, gain, pad = prepare(image, shape[-2:], np.float32)
         output, = session.run(None, {input_tensor.name: batch})
@@ -61,10 +71,13 @@ def open_model(path, cuda_library):
 
 
 class PhotoServer(ThreadingMixIn, HTTPServer):
+    """多线程 HTTP 服务器，允许并发响应静态页面请求并通过锁串行化 GPU 推理。"""
     daemon_threads = True
 
 
 class PhotoHandler(BaseHTTPRequestHandler):
+    """处理前端页面（/）、模型元数据（/api/model）、示例图（/sample）与推理接口（/api/detect）。"""
+
     def reply(self, status, content_type, data):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -103,11 +116,13 @@ class PhotoHandler(BaseHTTPRequestHandler):
         if not 0 < size <= MAX_BYTES:
             self.json(413, {"error": "请选择一张小于 24 MB 的照片。"})
             return
+        # 内存中直接解码上传的 JPG/PNG 字节流，不写临时磁盘文件
         encoded = np.frombuffer(self.rfile.read(size), dtype=np.uint8)
         image = cv2.imdecode(encoded, cv2.IMREAD_COLOR) if encoded.size else None
         if image is None:
             self.json(400, {"error": "无法读取这张图片，请选择 JPG 或 PNG 照片。"})
             return
+        # TensorRT 执行上下文非线程安全，使用互斥锁串行执行推理
         with self.server.model_lock:
             found, elapsed = self.server.predict(image, confidence)
         self.json(200, {
@@ -118,6 +133,7 @@ class PhotoHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    """命令行入口：加载模型并启动本地照片上传推理服务。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="TensorRT .engine or FP32 .onnx, raw COCO output")
     parser.add_argument("--name", help="Model name shown on the page")

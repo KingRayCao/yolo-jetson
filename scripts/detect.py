@@ -1,4 +1,9 @@
-"""Run a YOLOv5 TensorRT engine on images and write COCO-format detections."""
+"""在 NVIDIA Jetson / Linux 上运行静态 YOLO TensorRT 引擎并输出标准 COCO 检测 JSON。
+
+支持自由切换预处理与后处理计算设备（--preprocess cpu|gpu, --postprocess cpu|gpu），
+精确记录逐图输入、TensorRT 推理、输出及端到端耗时（不含磁盘读图与 JPEG 解码），
+供全量 5,000 张 val2017 性能/精度评估与 photo_demo.py 实时网页服务共同复用。
+"""
 
 import argparse
 import ctypes as ct
@@ -13,6 +18,7 @@ import cv2
 import numpy as np
 
 
+# 80 类模型索引（0..79）到 COCO 官方非连续 category_id（1..90）的映射表
 COCO_IDS = (
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19,
     20, 21, 22, 23, 24, 25, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39,
@@ -20,11 +26,13 @@ COCO_IDS = (
     58, 59, 60, 61, 62, 63, 64, 65, 67, 70, 72, 73, 74, 75, 76, 77, 78,
     79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90,
 )
+# CUDA cudaMemcpy 方向常量
 HOST_TO_DEVICE = 1
 DEVICE_TO_HOST = 2
 
 
 def letterbox_geometry(image_shape, shape):
+    """计算等比例 Letterbox 缩放后的有效尺寸、缩放因子 gain 及居中灰边偏移 pad。"""
     height, width = image_shape[:2]
     target_h, target_w = shape
     gain = min(target_h / height, target_w / width)
@@ -34,6 +42,7 @@ def letterbox_geometry(image_shape, shape):
 
 
 def prepare(image, shape, dtype):
+    """CPU 端图像预处理：OpenCV Letterbox 缩放、114 灰边填充、BGR->RGB、NCHW 与 /255 归一化。"""
     resized, gain, (x, y) = letterbox_geometry(image.shape, shape)
     if resized != (image.shape[1], image.shape[0]):
         image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
@@ -47,13 +56,17 @@ def prepare(image, shape, dtype):
 
 
 def detections(predictions, image_id, image_shape, gain, pad, confidence, iou, category_ids):
+    """CPU 端后处理：置信度筛选、每候选单最佳类别与同类贪心 NMS（最多保留 300 框）。"""
+    # 先按 objectness 过滤背景候选框
     rows = predictions[0][predictions[0, :, 4] > confidence]
+    # 综合得分 = objectness * 各类别条件概率，每候选框取最高得分对应类别
     class_scores = rows[:, 4:5] * rows[:, 5:]
     classes = class_scores.argmax(axis=1)
     scores = class_scores[np.arange(len(rows)), classes]
     confident = scores > confidence
     rows, classes, scores = rows[confident], classes[confident], scores[confident]
 
+    # 中心宽高 [cx, cy, w, h] -> 角点 [x1, y1, x2, y2] 并按得分降序执行同类 NMS
     xy, half_size = rows[:, :2], rows[:, 2:4] / 2
     boxes = np.concatenate((xy - half_size, xy + half_size), axis=1)
     areas = rows[:, 2] * rows[:, 3]
@@ -75,6 +88,7 @@ def detections(predictions, image_id, image_shape, gain, pad, confidence, iou, c
 
 
 def coco_detections(boxes, scores, classes, image_id, image_shape, gain, pad, category_ids):
+    """将 Letterbox 坐标系下的角点框逆映射并裁剪回原图 COCO [x, y, width, height] 格式。"""
     original = (boxes - np.array(pad * 2, dtype=boxes.dtype)) / gain
     height, width = image_shape[:2]
     original[:, 0::2] = original[:, 0::2].clip(0, width)
@@ -88,14 +102,20 @@ def coco_detections(boxes, scores, classes, image_id, image_shape, gain, pad, ca
 
 
 def cuda_check(code):
+    """检查 CUDA 运行时 API 返回值。"""
     if code:
         raise RuntimeError("CUDA runtime error {}".format(code))
 
 
 @contextmanager
 def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="cpu", postprocess="cpu"):
+    """加载静态 TensorRT 引擎并自动管理显存生命周期，返回单图推理闭包 infer 与输入形状。
+
+    同时兼容 TensorRT 8.x 旧绑定接口（num_bindings / execute_v2）与 TensorRT 10.x 张量接口。
+    """
     import tensorrt as trt
 
+    # 通过 ctypes 直接加载 libcudart，避免额外依赖 PyCUDA
     cuda = ct.CDLL(os.environ.get("CUDART_LIBRARY") or find_library("cudart") or "libcudart.so")
     cuda.cudaMalloc.argtypes = [ct.POINTER(ct.c_void_p), ct.c_size_t]
     cuda.cudaMemcpy.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_int]
@@ -107,6 +127,8 @@ def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="c
     if engine is None:
         raise RuntimeError("Could not load the TensorRT engine")
     context = engine.create_execution_context()
+
+    # 自适应解析 TensorRT 8.x 与 10.x 的输入输出张量形状与数据类型
     binding_api = hasattr(engine, "num_bindings")
     if binding_api:
         tensors = list(range(engine.num_bindings))
@@ -137,6 +159,7 @@ def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="c
             buffers.callback(cuda.cudaFree, address)
             return address.value
 
+        # 分配 TensorRT 输入/输出设备端显存并在退出上下文时自动 cudaFree
         device_input = allocate(int(np.prod(input_shape)) * np.dtype(input_dtype).itemsize)
         device_output = allocate(int(np.prod(output_shape)) * np.dtype(output_dtype).itemsize)
         addresses = {input_tensor: device_input, output_tensor: device_output}
@@ -146,6 +169,7 @@ def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="c
             for tensor, address in addresses.items():
                 context.set_tensor_address(tensor, address)
 
+        # 按参数按需加载自研 CUDA 预处理 / 后处理共享库
         gpu_preprocess = gpu_postprocess = None
         if preprocess == "gpu" or postprocess == "gpu":
             from cuda_ops import CudaPostprocess, CudaPreprocess
@@ -160,6 +184,7 @@ def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="c
             output = np.empty(output_shape, dtype=output_dtype)
 
         def infer(image, image_id, confidence, iou):
+            """执行单图完整推理并返回检测结果列表及分段耗时（input/inference/output/end_to_end）。"""
             start = time.perf_counter()
             if gpu_preprocess is None:
                 batch, gain, pad = prepare(image, input_shape[-2:], input_dtype)
@@ -193,10 +218,12 @@ def open_engine(engine_path, category_ids=None, cuda_library=None, preprocess="c
 
 def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
         preprocess="cpu", postprocess="cpu", timings=None):
+    """串行遍历图片集合执行推理，首图先做一次不计时预热，累计端到端总耗时。"""
     results = []
     elapsed = 0.0
     with open_engine(engine_path, category_ids, cuda_library, preprocess, postprocess) as (infer, _):
         for number, (path, image_id) in enumerate(images):
+            # 读盘与 JPEG 解码发生在 infer 计时之外，符合课程系统 FPS 评估口径
             image = cv2.imread(str(path))
             if image is None:
                 raise ValueError("Could not read {}".format(path))
@@ -211,6 +238,7 @@ def run(engine_path, images, confidence, iou, category_ids, cuda_library=None,
 
 
 def main():
+    """命令行入口：解析参数、匹配图像与 COCO ID、执行推理并写出结果与耗时统计。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
     parser.add_argument("images", type=Path, help="Image or directory")
@@ -232,6 +260,7 @@ def main():
         images = sorted(path for path in args.images.iterdir() if path.suffix.lower() in {".jpg", ".jpeg", ".png"})
     if not images:
         parser.error("No images found")
+    # 按优先级确定每张图的 COCO image_id：标注文件 > 数字文件名 > 顺序编号
     if args.annotations:
         with args.annotations.open(encoding="utf-8") as file:
             ids = {image["file_name"]: image["id"] for image in json.load(file)["images"]}

@@ -1,3 +1,9 @@
+"""从 COCO 2017 train2017（118,287 张）构造严格无交集的训练集与内部开发集，并生成 YOLOv5 标签。
+
+通过固定随机种子（默认 seed=42）划出 2,000 张内部 dev 验证集用于训练选模，
+其余 116,287 张用于 416 微调与蒸馏训练，确保最终测试集 val2017（5,000 张）零泄露。
+"""
+
 import argparse
 import json
 import os
@@ -10,6 +16,7 @@ import yaml
 
 
 def link_images(source, link):
+    """通过目录联接（Windows Junction）或软链接（Linux symlink）复用原始图像目录，零磁盘拷贝。"""
     if link.exists() and link.resolve() == source:
         return
     link.parent.mkdir(parents=True, exist_ok=True)
@@ -26,6 +33,7 @@ def link_images(source, link):
 
 
 def write_labels(annotations, images, categories, label_dir):
+    """将 COCO 实例标注转为 YOLOv5 归一化格式 `class cx cy w h`，跳过 iscrowd 标注并去重。"""
     label_dir.mkdir(parents=True, exist_ok=True)
     labels = defaultdict(list)
     for row in annotations:
@@ -48,11 +56,13 @@ def write_labels(annotations, images, categories, label_dir):
 
 
 def write_manifest(path, image_dir, images):
+    """按文件名排序生成 YOLOv5 训练/验证图片路径清单（train.txt / dev.txt）。"""
     filenames = sorted(row['file_name'] for row in images)
     path.write_text(''.join(f'{image_dir / name}\n' for name in filenames), encoding='utf-8')
 
 
 def main():
+    """命令行入口：划分训练/内部开发集并输出 YOLO 标签、train.yaml、instances_dev.json 与 split.json。"""
     parser = argparse.ArgumentParser(description='Prepare a YOLOv5 split from COCO train2017.')
     parser.add_argument('coco', type=Path, help='COCO directory containing train2017 and annotations')
     parser.add_argument('output', type=Path, help='New output directory')
@@ -69,6 +79,7 @@ def main():
     images = sorted(coco['images'], key=lambda row: row['id'])
     if not 0 < args.dev_images < len(images):
         parser.error('--dev-images must leave at least one training and one dev image')
+    # 使用固定随机种子切分 dev 与 train，保证各组微调/蒸馏实验划分完全一致
     random.Random(args.seed).shuffle(images)
     dev, train = images[:args.dev_images], images[args.dev_images:]
     dev_ids = {row['id'] for row in dev}

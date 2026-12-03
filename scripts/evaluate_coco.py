@@ -1,4 +1,4 @@
-"""Score COCO detection results and report Precision, Recall and matched-box mIoU."""
+"""使用 pycocotools 对检测 JSON 进行统一评分，输出 COCO AP 以及固定工作点的 Precision、Recall 与匹配框 mIoU。"""
 
 import argparse
 import json
@@ -11,10 +11,13 @@ from pycocotools.cocoeval import COCOeval
 
 
 def fixed_threshold_metrics(evaluator, confidence):
+    """在固定置信度阈值（默认 0.25）与匹配 IoU = 0.50 下统计 TP/FP/FN、微/宏平均 Precision、Recall 及匹配框 mIoU。"""
     iou_index = int(np.flatnonzero(np.isclose(evaluator.params.iouThrs, 0.50))[0])
+    # 按类别累计 [TP, FP, 有效真值框总数]
     counts = defaultdict(lambda: [0, 0, 0])
     sum_iou = 0.0
     for image in evaluator.evalImgs:
+        # 仅在全尺度区域（areaRng[0] = all）上统计，避免重复计入小/中/大子区间
         if image is None or image["aRng"] != evaluator.params.areaRng[0]:
             continue
 
@@ -27,7 +30,7 @@ def fixed_threshold_metrics(evaluator, confidence):
         counts[key[1]][2] += int(np.count_nonzero(np.logical_not(image["gtIgnore"])))
 
         if len(matched):
-            # COCOeval.ious holds columns in the original ground-truth order.
+            # COCOeval.ious 的列顺序对应原始真值框顺序，需按 gt box id 查回列索引以累加真实 IoU
             gt_columns = {box["id"]: index for index, box in enumerate(evaluator._gts[key])}
             sum_iou += float(sum(evaluator.ious[key][row, gt_columns[match_ids[row]]] for row in matched))
 
@@ -50,11 +53,13 @@ def fixed_threshold_metrics(evaluator, confidence):
 
 
 def evaluate(annotations, predictions, confidence, image_ids=None):
+    """运行标准 COCOeval 评测并汇总 AP50:95、AP50、小/中/大尺度 AP 及固定工作点指标。"""
     reference = COCO(str(annotations))
     detections = json.loads(predictions.read_text(encoding="utf-8"))
     if detections:
         observed = reference.loadRes(detections)
     else:
+        # 预测为空时构造空 COCO 对象以保持评测流程不中断
         observed = COCO()
         observed.dataset = dict(reference.dataset, annotations=[])
         observed.createIndex()
@@ -77,6 +82,7 @@ def evaluate(annotations, predictions, confidence, image_ids=None):
 
 
 def main():
+    """命令行入口：读取标注与预测 JSON，输出并可选保存评测结果。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("annotations", type=Path)
     parser.add_argument("predictions", type=Path)

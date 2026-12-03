@@ -1,3 +1,10 @@
+"""YOLOv5s 640 -> 416 跨分辨率知识蒸馏模块。
+
+训练时冻结原始 640 YOLOv5s 教师模型：教师在 640x640 增强图像上生成高置信度伪目标、
+软类别分布与目标性热力图；学生接收同一视图抗锯齿缩至 416x416 的图像，
+联合优化真值监督检测损失与教师引导的前景（CIoU + 软目标性 + 软分类）及背景抑制损失。
+"""
+
 import torch
 import torch.nn.functional as F
 from torchvision.ops import batched_nms
@@ -5,6 +12,7 @@ from utils.general import xywh2xyxy
 
 
 def select_teacher_candidates(detections):
+    """从教师模型输出中每图取 Top-256（conf >= 0.25）并做同类 NMS（IoU 0.45），每图最多保留 32 个伪目标。"""
     class_scores, classes = detections[..., 5:].max(dim=-1)
     scores = detections[..., 4] * class_scores
     top_scores, top_detections = scores.topk(min(256, scores.shape[1]), dim=1)
@@ -20,6 +28,7 @@ def select_teacher_candidates(detections):
 
 
 def teacher_targets(teacher, images, student_size):
+    """前向运行教师模型，返回归一化伪目标框、软标签及池化至学生最细网格的教师目标性热力图。"""
     detections, layers = teacher(images)
     batch, candidates = select_teacher_candidates(detections)
     xywh = candidates[:, :4] / images.shape[-1]
@@ -29,6 +38,7 @@ def teacher_targets(teacher, images, student_size):
     rows = torch.arange(len(batch), device=images.device)
     targets = torch.cat((batch[:, None], rows[:, None], xywh), dim=1)
 
+    # 聚合三层检测头的教师 objectness 响应并做 3x3 膨胀，供背景抑制项识别低响应背景区
     grid = student_size // 8
     object_maps = [F.adaptive_max_pool2d(layer[..., 4].float().sigmoid().amax(dim=1, keepdim=True), grid)
                    for layer in layers]
@@ -38,6 +48,7 @@ def teacher_targets(teacher, images, student_size):
 
 
 def enable_distillation(train, teacher_path, teacher_size, student_size, weight):
+    """通过替换 Model.forward 与 ComputeLoss，在训练阶段注入 640->416 跨分辨率蒸馏监督。"""
     from utils.metrics import bbox_iou
 
     original_forward = train.Model.forward
@@ -47,6 +58,7 @@ def enable_distillation(train, teacher_path, teacher_size, student_size, weight)
     reported_loss = False
 
     def distillation_forward(model, images, *args, **kwargs):
+        """训练前向钩子：先由冻结教师看 640 视图提取监督信号，再将同视图双线性抗锯齿缩至 416 送入学生。"""
         nonlocal teacher, signals
         if training_ready and model.training:
             if teacher is None:
@@ -62,6 +74,8 @@ def enable_distillation(train, teacher_path, teacher_size, student_size, weight)
         return original_forward(model, images, *args, **kwargs)
 
     class DistillationLoss(train.ComputeLoss):
+        """在标准 YOLOv5 真值损失基础上叠加教师前景匹配损失与低响应背景抑制损失。"""
+
         def __init__(self, model):
             nonlocal training_ready
             super().__init__(model)
@@ -86,6 +100,7 @@ def enable_distillation(train, teacher_path, teacher_size, student_size, weight)
             for layer, prediction in enumerate(predictions):
                 batch, anchor, y, x = indices[layer]
                 if batch.numel():
+                    # 前景蒸馏：对匹配到教师伪目标的锚框计算 CIoU 框损失与软目标性/软类别 BCE 损失
                     logits = prediction[batch, anchor, y, x].float()
                     xy = logits[:, :2].sigmoid() * 2 - 0.5
                     wh = (logits[:, 2:4].sigmoid() * 2).square() * anchors[layer]
@@ -96,6 +111,7 @@ def enable_distillation(train, teacher_path, teacher_size, student_size, weight)
                     class_loss = F.binary_cross_entropy_with_logits(logits[:, 5:], soft[:, 1:])
                     foreground_loss += 0.05 * box_loss + 0.1 * object_loss + 0.5 * class_loss
 
+                # 背景蒸馏：在教师低响应区（< 0.05）且非真值正样本格点上，以学生误报置信度平方加权抑制误报
                 teacher_obj = F.adaptive_max_pool2d(object_map, prediction.shape[2:4])
                 background = teacher_obj < 0.05
                 gt_batch, _, gt_y, gt_x = self.supervised_indices[layer]

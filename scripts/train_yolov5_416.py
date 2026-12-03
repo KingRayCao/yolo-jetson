@@ -1,3 +1,11 @@
+"""YOLOv5s v7.0 低分辨率（416x416）对照微调与知识蒸馏统一训练入口。
+
+支持三种受控对照配方（--variant）：
+1. neck_detect：冻结骨干网络 0..9 层参数及其 BatchNorm 运行统计量，仅训练 Neck 与 Detect 头；
+2. full：全网微调，用于与冻结骨干对比更新范围影响；
+3. distill：调用 scripts/yolov5_distillation.py 执行 640 教师 -> 416 学生跨分辨率知识蒸馏。
+"""
+
 import argparse
 import os
 import sys
@@ -5,6 +13,10 @@ from pathlib import Path
 
 
 def keep_frozen_batchnorm_fixed(model_class, batchnorm_class, modules):
+    """挂钩 Model.train()，确保冻结的骨干模块（0..modules-1）内的 BatchNorm 始终保持 eval 模式。
+
+    防止在低分辨率 416 微调时骨干 BN 的 running_mean / running_var 被刷新导致特征分布漂移。
+    """
     original_train = model_class.train
 
     def train_mode(model, mode=True):
@@ -20,6 +32,7 @@ def keep_frozen_batchnorm_fixed(model_class, batchnorm_class, modules):
 
 
 def main():
+    """命令行入口：配置统一超参数、注入方形加载器与冻结/蒸馏钩子并启动上游 YOLOv5 训练循环。"""
     parser = argparse.ArgumentParser(description='Fine-tune YOLOv5s v7.0 with square training and validation inputs.')
     parser.add_argument('--yolov5', type=Path, required=True, help='Path to the YOLOv5 v7.0 checkout')
     parser.add_argument('--weights', type=Path, required=True)
@@ -47,6 +60,7 @@ def main():
     upstream = args.yolov5.resolve()
     project = args.project.resolve()
     project.mkdir(parents=True, exist_ok=True)
+    # 兼容 PyTorch 2.6+ 权重加载并关闭外部在线日志
     os.environ.setdefault('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', '1')
     os.environ.setdefault('YOLOV5_CONFIG_DIR', str(project / 'config'))
     os.environ.setdefault('WANDB_MODE', 'disabled')
@@ -59,6 +73,7 @@ def main():
     from utils import general
     from utils.callbacks import Callbacks
 
+    # neck_detect 冻结 YOLOv5s 骨干网络（模块 0..9）参数与 BN 统计量
     frozen_modules = 10 if args.variant == 'neck_detect' else 0
     if frozen_modules:
         keep_frozen_batchnorm_fixed(train.Model, torch.nn.BatchNorm2d, frozen_modules)
@@ -70,6 +85,7 @@ def main():
     upstream_dataloader = train.create_dataloader
 
     def square_dataloader(*positional, **options):
+        """强制关闭矩形批处理（rect=False）以对齐静态方形部署输入；蒸馏时训练数据先按教师尺寸 640 增强。"""
         options['rect'] = False
         if distill and options.get('augment'):
             positional = (positional[0], args.teacher_size, *positional[2:])
@@ -85,6 +101,7 @@ def main():
     # YOLOv5 checks for a plotting font even with --noplots.
     general.check_font = lambda *_args, **_kwargs: None
 
+    # 统一三组正式实验超参数（SGD + 余弦退火 lrf=0.15 + 0.35 轮 warmup + Mosaic 0.5 + 保留原锚框）
     default_hyp = upstream / 'data/hyps/hyp.scratch-low.yaml'
     hyp = yaml.safe_load(default_hyp.read_text(encoding='utf-8'))
     hyp.update(lr0=args.lr, lrf=0.15, warmup_epochs=0.35, warmup_bias_lr=args.lr, mosaic=0.5)

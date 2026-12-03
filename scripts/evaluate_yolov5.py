@@ -1,4 +1,8 @@
-"""Evaluate a YOLOv5 COCO checkpoint with the deployed detector's pre/postprocessing."""
+"""在训练工作站上复用与板端部署完全一致的前/后处理与 NMS 口径，独立复评 YOLOv5 PyTorch 权重。
+
+用于 416 微调/蒸馏消融实验的逐轮内部开发集选模（2,000 张）与最终 val2017 统一复评（5,000 张），
+避免上游 YOLOv5 自带多标签/矩形验证口径与板端实际部署口径不一致。
+"""
 
 import argparse
 import json
@@ -16,6 +20,7 @@ from evaluate_coco import evaluate
 
 
 def predict(model, images, image_root, args, output):
+    """多线程预读与方形 Letterbox 预处理，批量执行 FP32 前向推理并流式写出 COCO 预测 JSON。"""
     shape = (args.size, args.size)
 
     def load(item):
@@ -44,6 +49,7 @@ def predict(model, images, image_root, args, output):
 
 
 def main():
+    """命令行入口：加载本地 YOLOv5 checkpoint、执行全集推理并调用 evaluate_coco 评分。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("yolov5", type=Path, help="Directory containing the YOLOv5 v7.0 source")
     parser.add_argument("weights", type=Path, help="Trusted local PyTorch checkpoint")
@@ -68,6 +74,7 @@ def main():
         images = sorted(json.load(reader)["images"], key=lambda item: item["file_name"])
     args.output.mkdir(parents=True, exist_ok=True)
     predictions = args.output / "predictions.json"
+    # 限制 OpenCV 内部线程数，避免与外层 ThreadPoolExecutor 产生线程争用
     cv2.setNumThreads(1)
     predict(model, images, args.images, args, predictions)
     metrics = evaluate(args.annotations, predictions, confidence=0.25)
