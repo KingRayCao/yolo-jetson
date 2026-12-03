@@ -4,54 +4,44 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>照片目标检测 · YOLO 实验台</title>
 <style>
-:root{color-scheme:light;--ink:#1b252e;--sub:#53616b;--line:#d8dedf;--accent:#006b62;--paper:#f4f6f4;font:16px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper)}
-*{box-sizing:border-box}body{margin:0}button,select{font:inherit}button{cursor:pointer}button:focus-visible,select:focus-visible{outline:3px solid #3886e3;outline-offset:3px}
-header{background:#fff;border-bottom:1px solid var(--line)}.bar,main{max-width:1264px;margin:auto;padding:0 clamp(16px,4vw,56px)}.bar{min-height:60px;display:flex;align-items:center;justify-content:space-between;gap:14px}.brand{display:flex;align-items:center;gap:10px;font-weight:720}.mark{width:25px;height:25px;background:linear-gradient(var(--accent),var(--accent)) center/7px 7px no-repeat;border:2px dashed var(--accent);border-radius:5px}.runtime{font:600 13px/1.4 Consolas,monospace;color:var(--accent)}
-main{padding-bottom:48px}.intro{margin:clamp(24px,5vh,52px) 0 22px}h1,h2,p{margin:0}h1{font-size:clamp(32px,4vw,52px);line-height:1.2;letter-spacing:-.045em}.intro p{margin-top:10px;color:var(--sub)}.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(265px,30%);gap:16px;align-items:start}
-.panel{background:#fff;border:1px solid var(--line);border-radius:13px;overflow:hidden}.tools,.foot,.side-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.tools,.foot{padding:13px 17px;flex-wrap:wrap}.actions{display:flex;align-items:center;gap:7px}.btn{border:1px solid var(--line);border-radius:7px;padding:8px 13px;background:#fff;color:var(--ink);font-size:14px;font-weight:650}.btn:hover{background:#f1f5f3}.primary{background:var(--accent);border-color:var(--accent);color:white}.primary:hover{background:#00574f}.plus{font-size:17px;line-height:0}.tools label{font-size:13px;color:var(--sub)}select{margin-left:5px;border:1px solid var(--line);border-radius:5px;background:white;color:var(--ink);padding:5px}
-.viewer{position:relative;display:grid;place-items:center;min-height:clamp(275px,47vh,600px);padding:12px;background-color:#1c2529;background-image:radial-gradient(#475052 1px,transparent 1px);background-size:16px 16px}.viewer.over{outline:4px solid #35dbbe;outline-offset:-4px}.frame{position:relative;display:table;max-width:100%;line-height:0}.frame img{display:block;max-width:100%;max-height:65vh;width:auto;height:auto;object-fit:contain}.frame canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.empty{color:#e0ebe8;border:1px dashed #83948f;background:#263230;border-radius:8px;padding:22px 26px;font:inherit}.foot{font-size:13px;color:var(--sub);min-height:48px}.filename{max-width:65%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.model{font:13px/1.5 Consolas,monospace}
-.side-head{padding:17px;border-bottom:1px solid var(--line)}h2{font-size:18px}.count{font:700 16px/1.6 Consolas,monospace;background:#e0f2eb;color:#006258;min-width:34px;text-align:center;border-radius:5px}.message{color:var(--sub);font-size:14px;padding:14px 17px}.message.error{color:#a33220}.list{margin:0;padding:0 17px 8px;list-style:none;max-height:54vh;overflow:auto}.row{display:flex;align-items:center;gap:10px;border-top:1px solid #edf0ee;min-height:38px;font-size:14px}.row.active{background:#eff6f3}.chip{width:10px;height:10px;border-radius:3px;background:var(--chip);border:1px solid #0003}.prob{margin-left:auto;font:600 14px Consolas,monospace}.foot span:last-child{margin-left:auto}[hidden]{display:none!important}
-@media(max-width:760px){.grid{grid-template-columns:1fr}.viewer{min-height:230px}.list{max-height:45vh}.intro{margin-top:24px}.bar{min-height:50px}}
-@media(max-width:420px){.tools,.foot{padding:10px}.tools{gap:6px}.btn{padding:7px 9px}.tools label{font-size:12px}.intro p{font-size:14px}.viewer{padding:6px}.runtime{font-size:11px}}
+:root{font:16px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#192c2a;background:#f4f6f3;--accent:#006b62;--line:#d8dfda;--sub:#53645e}
+*{box-sizing:border-box}body{margin:0}button,select{font:inherit;cursor:pointer}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #3886e3;outline-offset:2px}
+header{background:white;border-bottom:1px solid var(--line)}main,.bar{max-width:1480px;margin:auto;padding:0 clamp(16px,4vw,60px)}
+.bar,.tools,.actions,.head,.meta{display:flex;align-items:center;gap:12px}.bar,.head,.meta{justify-content:space-between}.bar{height:56px;font-weight:700}.runtime,.model{font:600 13px Consolas,monospace;color:var(--accent)}
+h1{margin:clamp(20px,4vh,40px) 0 4px;font-size:clamp(30px,4vw,50px);line-height:1.2;letter-spacing:-.055em}.intro,.progress{color:var(--sub);margin:6px 0 17px}.tools{background:white;padding:12px 16px;border:1px solid var(--line);border-radius:10px;justify-content:space-between;flex-wrap:wrap}.actions{gap:7px;flex-wrap:wrap}
+button,select{background:white;color:inherit;padding:7px 11px;border:1px solid var(--line);border-radius:6px;font-size:14px}.primary{background:var(--accent);color:white;border-color:var(--accent);font-weight:700}.tools label,.meta,.progress{font-size:13px}.tools label{white-space:nowrap}select{margin-left:4px}.progress{margin:12px 2px}.dragging main{outline:3px dashed var(--accent);outline-offset:-4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:14px;align-items:start;margin-bottom:40px}.card{min-width:0;background:white;border:1px solid var(--line);border-radius:10px;overflow:hidden}.card.expanded{grid-column:1/-1}.head,.meta{padding:9px 12px}.name{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.expand{flex:none;font-size:12px;padding:4px 7px}.viewer{display:grid;place-items:center;height:250px;background:#202a2c;overflow:hidden}.frame{position:relative;width:fit-content;max-width:100%;line-height:0}.frame img{display:block;max-width:100%;width:auto;height:auto;max-height:250px}.frame canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.card:only-child .viewer,.card.expanded .viewer{height:auto;min-height:230px}.card:only-child img,.card.expanded img{max-height:62vh}.card:only-child .expand{display:none}.meta{color:var(--sub)}.count{color:var(--accent);font-weight:700;white-space:nowrap}.error{color:#a43525}details{border-top:1px solid var(--line);padding:7px 12px;font-size:13px}summary{cursor:pointer;color:var(--sub)}ol{list-style:none;padding:0;max-height:190px;overflow:auto;margin:7px 0}.row{display:flex;align-items:center;gap:7px;padding:3px;border-top:1px solid #eef0ed}.row:focus,.row:hover{background:#eff6f3}.swatch{width:9px;height:9px;border-radius:2px}.score{margin-left:auto;font-family:Consolas,monospace}
+.empty{display:block;width:100%;min-height:190px;border:1px dashed #8ba39c;background:#eef4f0;color:var(--accent);font-size:17px;font-weight:600}.model{margin:10px 0}[hidden]{display:none!important}
+@media(max-width:620px){.bar{height:48px}.grid{gap:10px}.tools{gap:7px}.actions{gap:4px}.viewer{height:235px}.frame img{max-height:235px}.bar .runtime{font-size:11px}}
 </style>
-<header><div class="bar"><div class="brand"><span class="mark" aria-hidden="true"></span>YOLO 实验台</div><span class="runtime" id="runtime">正在连接推理服务…</span></div></header>
+<header><div class="bar">YOLO 实验台<span class="runtime" id="runtime">正在连接…</span></div></header>
 <main>
-  <div class="intro"><h1>照片目标检测</h1><p>上传或拖入一张 JPG、PNG 照片，在原图上查看类别、检测框和置信度。</p></div>
-  <div class="grid">
-    <section class="panel" aria-label="照片和检测框">
-      <div class="tools"><div class="actions">
-        <button class="btn primary" id="pick"><span class="plus" aria-hidden="true">＋</span> 上传照片</button>
-        <input id="file" type="file" accept="image/jpeg,image/png" hidden>
-        <button class="btn" id="sample" hidden>示例照片</button>
-      </div><label>置信度阈值<select id="threshold"><option value=".10">10%</option><option value=".25" selected>25%</option><option value=".50">50%</option><option value=".75">75%</option><option value=".90">90%</option></select></label></div>
-      <div class="viewer" id="viewer">
-        <button class="empty" id="empty">选择照片或拖到这里</button>
-        <div class="frame" id="frame" hidden><img id="preview" alt="待检测照片"><canvas id="boxes" aria-hidden="true"></canvas></div>
-      </div>
-      <div class="foot"><span class="filename" id="filename">等待照片</span><span class="model" id="model"></span></div>
-    </section>
-    <section class="panel" aria-label="逐项检测结果">
-      <div class="side-head"><h2>检测结果</h2><output class="count" id="count" aria-label="目标数量">—</output></div>
-      <p class="message" id="status" role="status">等待上传照片。</p>
-      <ol class="list" id="list" aria-label="按置信度从高到低排列"></ol>
-    </section>
-  </div>
+  <h1>照片目标检测</h1><p class="intro">一次选择或拖入多张 JPG、PNG 照片，每张的检测框、类别和置信度会显示在原图上。</p>
+  <div class="tools"><div class="actions">
+    <button class="primary" id="pick">＋ 添加照片</button><input id="file" type="file" multiple accept="image/jpeg,image/png" hidden>
+    <button id="sample" hidden>示例照片</button><button id="clear" hidden>清空图片</button>
+  </div><label>置信度阈值<select id="threshold"><option value=".10">10%</option><option value=".25" selected>25%</option><option value=".50">50%</option><option value=".75">75%</option><option value=".90">90%</option></select></label></div>
+  <p class="model" id="model"></p><p class="progress" id="progress" role="status">等待添加照片。</p>
+  <button class="empty" id="empty">选择照片，或将多张照片拖到这里</button>
+  <div class="grid" id="gallery" aria-label="照片与各自的推理结果"></div>
 </main>
+<template id="card">
+  <article class="card"><div class="head"><strong class="name"></strong><button class="expand" aria-expanded="false">放大查看</button></div>
+    <div class="viewer"><div class="frame"><img alt=""><canvas aria-hidden="true"></canvas></div></div>
+    <div class="meta"><span class="status"></span><span class="count"></span></div>
+    <details hidden><summary>逐项检测结果</summary><ol></ol></details>
+  </article>
+</template>
 <script>
 "use strict";
 const el = id => document.getElementById(id);
-const preview = el("preview"), canvas = el("boxes"), fileInput = el("file");
 const palette = ["#67dfad", "#ffd070", "#8dcbff", "#ffa99b", "#c7a9ff", "#71dce2"];
-let photo = null, imageUrl = "", generation = 0, request = null, result = null, active = -1;
-const percent = score => (100 * score).toFixed(1) + "%";
 const color = item => palette[item.category_id % palette.length];
+const cards = new Set();
+let processing = false, revision = 0, sampleTicket = 0, sampleCard = null, currentRequest = null;
 
-function message(text, error = false) {
-  el("status").textContent = text;
-  el("status").classList.toggle("error", error);
-}
-
-function draw() {
+function draw({preview, canvas, result, active}) {
   const width = preview.clientWidth, height = preview.clientHeight;
   if (!width || !height) return;
   const ratio = window.devicePixelRatio || 1;
@@ -83,108 +73,168 @@ function draw() {
   if (active >= 0) box(result.detections[active], active);
 }
 
-function clearResults() {
-  result = null;
-  active = -1;
-  el("list").replaceChildren();
-  el("count").textContent = "—";
-  draw();
+function updateProgress() {
+  const all = [...cards];
+  const done = all.filter(photo => photo.state === "done").length;
+  const failed = all.filter(photo => photo.state === "error").length;
+  el("empty").hidden = !!all.length;
+  el("clear").hidden = !all.length;
+  el("progress").textContent = all.length ? "共 " + all.length + " 张 · 已完成 " + done +
+    (failed ? " · 失败 " + failed : "") + (all.length > done + failed ? " · 正在处理…" : "") : "等待添加照片。";
 }
 
-function render(data) {
-  result = data;
-  el("count").textContent = data.detections.length;
-  data.detections.forEach((item, index) => {
-    const row = document.createElement("li");
-    row.className = "row";
-    row.tabIndex = 0;
-    const chip = document.createElement("span"), score = document.createElement("span");
-    chip.className = "chip";
-    chip.style.setProperty("--chip", color(item));
-    score.className = "prob";
-    score.textContent = percent(item.score);
+function enqueue(photo) {
+  photo.state = "queued";
+  photo.result = null;
+  photo.active = -1;
+  photo.status.textContent = "等待检测";
+  photo.status.classList.remove("error");
+  photo.count.textContent = "";
+  photo.details.hidden = true;
+  photo.list.replaceChildren();
+  draw(photo);
+}
+
+function render(photo, data) {
+  photo.result = data;
+  photo.state = "done";
+  photo.count.textContent = data.detections.length + " 个目标";
+  photo.status.textContent = "处理耗时 " + data.elapsed_ms.toFixed(1) + " ms";
+  photo.details.hidden = !data.detections.length;
+  for (const [index, item] of data.detections.entries()) {
+    const row = document.createElement("li"), chip = document.createElement("i"), score = document.createElement("span");
+    row.className = "row"; row.tabIndex = 0;
+    chip.className = "swatch"; chip.style.background = color(item);
+    score.className = "score"; score.textContent = (item.score * 100).toFixed(1) + "%";
     row.append(chip, document.createTextNode(item.label), score);
-    function highlight(on) {
-      active = on ? index : -1;
-      row.classList.toggle("active", on);
-      draw();
-    }
-    row.onmouseenter = row.onfocus = () => highlight(true);
-    row.onmouseleave = row.onblur = () => highlight(false);
-    el("list").append(row);
-  });
-  const timing = "处理耗时 " + data.elapsed_ms.toFixed(1) + " ms";
-  message(data.detections.length ? timing : "当前阈值下没有检测到目标。" + timing);
-  draw();
+    function highlight(value) { photo.active = value; draw(photo); }
+    row.onmouseenter = row.onfocus = () => highlight(index);
+    row.onmouseleave = row.onblur = () => highlight(-1);
+    photo.list.append(row);
+  }
+  draw(photo);
 }
 
-async function detect(blob, name) {
-  const id = ++generation;
-  if (request) request.abort();
-  request = new AbortController();
-  clearResults();
+async function processQueue() {
+  if (processing) return;
+  processing = true;
   try {
-    if (blob !== photo) {
-      photo = null;
-      el("frame").hidden = true;
-      el("empty").hidden = false;
-      el("filename").textContent = name;
-      if (imageUrl) URL.revokeObjectURL(imageUrl);
-      if (blob.size > 24 * 1024 * 1024) throw Error("请选择一张小于 24 MB 的照片。");
-      imageUrl = URL.createObjectURL(blob);
-      preview.src = imageUrl;
-      try { await preview.decode(); }
-      catch { throw Error("无法读取这张图片，请选择 JPG 或 PNG 照片。"); }
-      if (id !== generation) return;
-      photo = blob;
-      el("frame").hidden = false;
-      el("empty").hidden = true;
-      el("filename").textContent = name + " · " + preview.naturalWidth + " × " + preview.naturalHeight;
+    let photo;
+    while ((photo = [...cards].find(item => item.state === "queued"))) {
+      const version = revision;
+      photo.state = "running";
+      photo.status.textContent = "正在检测…";
+      currentRequest = new AbortController();
+      try {
+        if (photo.file.size > 24 * 1024 * 1024) throw Error("照片超过 24 MB。");
+        const response = await fetch("/api/detect?conf=" + el("threshold").value, {
+          method:"POST", body:photo.file, headers:{"Content-Type":"application/octet-stream"}, signal:currentRequest.signal
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw Error(error.error || "推理服务暂时无法完成检测。");
+        }
+        const data = await response.json();
+        if (version === revision && cards.has(photo)) render(photo, data);
+      } catch (err) {
+        if (version === revision && cards.has(photo)) {
+          photo.state = "error";
+          photo.status.textContent = err.message;
+          photo.status.classList.add("error");
+        }
+      }
+      updateProgress();
     }
-    message("正在检测照片…");
-    const response = await fetch("/api/detect?conf=" + el("threshold").value, {
-      method:"POST", body:blob, headers:{"Content-Type":"application/octet-stream"}, signal:request.signal
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw Error(error.error || "推理服务暂时无法完成检测。");
-    }
-    const data = await response.json();
-    if (id === generation) render(data);
-  } catch (err) {
-    if (id === generation) message(err.message, true);
+  } finally {
+    currentRequest = null;
+    processing = false;
   }
 }
 
-async function sample() {
-  const id = ++generation;
-  try {
-    message("正在读取示例照片…");
-    const response = await fetch("/sample");
-    if (!response.ok) throw Error("无法读取示例照片。");
-    const blob = await response.blob();
-    if (id === generation) await detect(blob, "示例照片");
-  } catch (err) { if (id === generation) message(err.message, true); }
+function makeCard(file, name) {
+  const node = el("card").content.firstElementChild.cloneNode(true);
+  const find = selector => node.querySelector(selector);
+  const photo = {node, file, url:URL.createObjectURL(file), preview:find("img"), canvas:find("canvas"),
+    status:find(".status"), count:find(".count"), details:find("details"), list:find("ol")};
+  find(".name").textContent = name;
+  find(".name").title = name;
+  photo.preview.alt = name;
+  photo.preview.src = photo.url;
+  const expand = find(".expand");
+  expand.onclick = () => {
+    const large = node.classList.toggle("expanded");
+    expand.setAttribute("aria-expanded", String(large));
+    expand.textContent = large ? "收起" : "放大查看";
+  };
+  photo.observer = new ResizeObserver(() => draw(photo));
+  photo.observer.observe(photo.preview);
+  cards.add(photo);
+  el("gallery").append(node);
+  enqueue(photo);
+  return photo;
 }
 
-el("pick").onclick = el("empty").onclick = () => fileInput.click();
-fileInput.onchange = () => {
-  const file = fileInput.files[0];
-  if (file) detect(file, file.name);
-  fileInput.value = "";
-};
-el("threshold").onchange = () => { if (photo) detect(photo, el("filename").textContent); };
+function remove(photo) {
+  photo.observer.disconnect();
+  photo.node.remove();
+  URL.revokeObjectURL(photo.url);
+  cards.delete(photo);
+}
+
+function addFiles(files) {
+  if (!files.length) return;
+  ++sampleTicket;
+  if (sampleCard) { remove(sampleCard); sampleCard = null; }
+  for (const file of files) makeCard(file, file.name);
+  updateProgress();
+  processQueue();
+}
+
+async function sample() {
+  if (sampleCard) return;
+  const ticket = ++sampleTicket;
+  try {
+    const response = await fetch("/sample");
+    if (!response.ok) throw Error("无法读取示例照片。");
+    const file = await response.blob();
+    if (ticket !== sampleTicket) return;
+    sampleCard = makeCard(file, "示例照片");
+    updateProgress();
+    processQueue();
+  } catch (err) { if (ticket === sampleTicket) el("progress").textContent = err.message; }
+}
+
+el("empty").onclick = el("pick").onclick = () => el("file").click();
+el("file").onchange = event => { addFiles(event.target.files); event.target.value = ""; };
 el("sample").onclick = sample;
-const viewer = el("viewer");
-viewer.ondragover = event => { event.preventDefault(); viewer.classList.add("over"); };
-viewer.ondragleave = () => viewer.classList.remove("over");
-viewer.ondrop = event => {
-  event.preventDefault();
-  viewer.classList.remove("over");
-  const file = event.dataTransfer.files[0];
-  if (file) detect(file, file.name);
+el("clear").onclick = () => {
+  ++revision; ++sampleTicket;
+  if (currentRequest) currentRequest.abort();
+  for (const photo of cards) remove(photo);
+  sampleCard = null;
+  updateProgress();
 };
-new ResizeObserver(draw).observe(preview);
+el("threshold").onchange = () => {
+  ++revision;
+  if (currentRequest) currentRequest.abort();
+  for (const photo of cards) enqueue(photo);
+  updateProgress();
+  processQueue();
+};
+document.addEventListener("dragover", event => {
+  if (event.dataTransfer.types.includes("Files")) {
+    event.preventDefault();
+    document.body.classList.add("dragging");
+  }
+});
+document.addEventListener("dragleave", event => {
+  if (!event.relatedTarget) document.body.classList.remove("dragging");
+});
+document.addEventListener("drop", event => {
+  event.preventDefault();
+  document.body.classList.remove("dragging");
+  addFiles(event.dataTransfer.files);
+});
 async function connect() {
   try {
     const response = await fetch("/api/model");
@@ -193,10 +243,10 @@ async function connect() {
     el("runtime").textContent = info.runtime;
     el("model").textContent = info.name + " · " + info.input.join(" × ");
     el("sample").hidden = !info.sample;
-    if (info.sample && !generation) await sample();
+    if (info.sample && !sampleTicket) await sample();
   } catch {
     el("runtime").textContent = "服务未连接";
-    message("请通过已启动的照片推理服务打开此页。", true);
+    el("progress").textContent = "请通过已启动的照片推理服务打开此页。";
   }
 }
 connect();
