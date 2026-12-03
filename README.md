@@ -51,6 +51,41 @@ python3 scripts/evaluate_coco.py instances_val2017.json runs/detections.json --o
 
 评分输出 COCO AP，以及默认置信度 0.25、匹配 IoU 0.50 下的微平均 Precision/Recall、宏平均 Precision 和匹配框的平均 IoU。宏平均覆盖有有效标注或预测的类别。评估子集时用 `--image-ids` 提供整数图像 ID 的 JSON 数组。
 
+也可以在训练机上直接评估 YOLOv5 v7.0 的 COCO 权重。下面的命令以 FP32 运行模型，复用部署端的 letterbox、类别打分和 NMS，并将预测框和 COCO 指标写入输出目录。输入的标注文件决定评估哪些图片。
+
+```bash
+python scripts/evaluate_yolov5.py /path/to/yolov5 model.pt /path/to/coco/val2017 \
+  /path/to/coco/annotations/instances_val2017.json runs/eval/val2017 --size 416
+```
+
+## 在训练机上微调 YOLOv5
+
+准备 YOLOv5 v7.0 源码和它的训练依赖，另安装 pycocotools 以运行 COCO 评估。从 COCO `train2017` 中留出固定的开发集，其余图片用于训练。图片通过目录链接复用。
+
+```bash
+python scripts/prepare_coco_finetune.py /path/to/coco runs/coco_split --dev-images 2000 --seed 42
+for variant in neck_detect full; do
+  python scripts/train_yolov5_416.py --yolov5 /path/to/yolov5 --weights yolov5s.pt \
+    --data runs/coco_split/train.yaml --project runs/train --variant "$variant" \
+    --size 416 --lr 0.0003 --batch-size 24 --epochs 5
+done
+```
+
+`neck_detect` 固定骨干网络的参数和 BatchNorm 运行统计量，训练特征融合层与检测头。`full` 更新全网。每轮权重保存在各组的 `weights/epoch*.pt`，文件编号从 0 开始。用部署后处理比较训练前的权重和各轮 EMA 权重，再将选定的模型放到完整的 `val2017` 上复测。
+
+```bash
+python scripts/evaluate_yolov5.py /path/to/yolov5 runs/train/neck_detect/weights/epoch0.pt \
+  /path/to/coco/train2017 runs/coco_split/instances_dev.json runs/eval/dev_epoch0 --size 416
+```
+
+使用分辨率较高的 YOLOv5 COCO 教师进行蒸馏时，教师看 640 方形增强图，学生看同一视图的 416 版本。学生的训练目标包含真值检测损失，以及教师提供的框、类别、目标置信度和背景信号。推理时只加载学生权重。
+
+```bash
+python scripts/train_yolov5_416.py --yolov5 /path/to/yolov5 --data runs/coco_split/train.yaml \
+  --weights yolov5s.pt --project runs/train --variant distill --teacher yolov5s.pt \
+  --teacher-size 640 --size 416 --distill-weight 0.1
+```
+
 ## C++ 推理
 
 安装 TensorRT 8 和 OpenCV 开发头文件后，可构建 CUDA 前后处理的原生入口。输入图片使用数字文件名作为 COCO ID。
